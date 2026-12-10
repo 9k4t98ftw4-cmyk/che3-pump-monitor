@@ -1,34 +1,17 @@
 import json
-import __main__
-import joblib
 import numpy as np
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import streamlit as st
-from sklearn.base import BaseEstimator, TransformerMixin
-
-
-class Clipper(BaseEstimator, TransformerMixin):
-    """Must match the class used in the notebook so the saved model can load."""
-    def __init__(self, low=0.001, high=0.999):
-        self.low, self.high = low, high
-    def fit(self, X, y=None):
-        X = np.asarray(X, dtype=float)
-        self.lo_ = np.nanquantile(X, self.low, axis=0)
-        self.hi_ = np.nanquantile(X, self.high, axis=0)
-        return self
-    def transform(self, X):
-        return np.clip(np.asarray(X, dtype=float), self.lo_, self.hi_)
-
-
-__main__.Clipper = Clipper  # the model was saved from a notebook, so it looks for __main__.Clipper
 
 
 @st.cache_resource
 def load_all():
-    model = joblib.load("model.joblib")
+    with open("lr_params.json") as f:
+        p = json.load(f)
+    model = {k: np.array(v) if isinstance(v, list) else v for k, v in p.items()}
     with open("meta.json") as f:
         meta = json.load(f)
     df = pd.read_csv("test_replay.csv.gz", index_col=0, parse_dates=True)
@@ -36,6 +19,15 @@ def load_all():
 
 
 model, meta, df = load_all()
+
+
+def predict_risk(x):
+    """Same calculation as the trained Logistic Regression pipeline: clip -> standardise -> logistic."""
+    x = np.clip(np.asarray(x, dtype=float), model["lo"], model["hi"])
+    z = ((x - model["mean"]) / model["scale"]) @ model["coef"] + model["intercept"]
+    return 1 / (1 + np.exp(-z))
+
+
 thr = meta["final_thr"]
 b_sensor, b_thr = meta["baseline_sensor"], meta["baseline_thr"]
 base_feats, feature_names = meta["base_feats"], meta["feature_names"]
@@ -112,7 +104,7 @@ with tab2:
         row[c + "_std60"] = 0.0
         row[c + "_dev24h"] = raw[c] - ref[c]
     x = pd.DataFrame([row])[feature_names].astype("float32")
-    p2 = float(model.predict_proba(x)[0, 1])
+    p2 = float(predict_risk(x.values)[0])
     st.metric("Model risk", f"{p2:.2f}", help=f"Alarm threshold = {thr:.2f}")
     if p2 >= thr:
         st.error("⚠️ ABNORMAL")
